@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db";
 import {
   drawings,
@@ -36,6 +37,9 @@ export async function insertMany(values: (typeof notifications.$inferInsert)[]) 
   if (values.length) await db.insert(notifications).values(values).onConflictDoNothing();
 }
 
+const uploader = alias(users, "uploader");
+const actor = alias(users, "actor");
+
 export const pending = () =>
   db
     .select({
@@ -46,8 +50,12 @@ export const pending = () =>
       attempts: notifications.attempts,
       createdAt: notifications.createdAt,
       email: users.email,
+      recipientName: users.name,
       userActive: users.isActive,
       projectCode: projects.code,
+      projectName: projects.name,
+      uploaderName: uploader.name,
+      actorName: actor.name,
       meta: events.meta,
       drawingId: events.drawingId,
       title: drawings.title,
@@ -59,6 +67,8 @@ export const pending = () =>
     .innerJoin(events, eq(events.id, notifications.eventId))
     .leftJoin(drawings, eq(drawings.id, events.drawingId))
     .leftJoin(revisions, eq(revisions.id, events.revisionId))
+    .leftJoin(uploader, eq(uploader.id, revisions.uploadedBy))
+    .leftJoin(actor, eq(actor.id, events.userId))
     .where(eq(notifications.status, "pending"))
     .orderBy(asc(notifications.createdAt))
     .limit(2000);

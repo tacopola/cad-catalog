@@ -1,36 +1,41 @@
 import { APP_NAME } from "../../lib/app-name";
 import { logger } from "../../lib/logger";
 import { mailer } from "../../lib/mailer";
+import { button, emailLayout, escapeHtml, linkFallback, note, paragraph } from "./email-layout";
 
-const esc = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!
+// Invite and password-reset emails, in the same layout as every other email
+
+interface AccountEmail {
+  subject: string;
+  heading: string;
+  intro: string[];
+  link: { href: string; label: string };
+  security: string;
+}
+
+export function buildAccountEmail(e: AccountEmail) {
+  const html = emailLayout({
+    preheader: e.intro[0],
+    heading: e.heading,
+    body: [
+      ...e.intro.map((p) => paragraph(escapeHtml(p))),
+      button(e.link.href, e.link.label),
+      linkFallback(e.link.href),
+      note(escapeHtml(e.security)),
+    ].join(""),
+    footerNote: `You received this because of activity on your ${APP_NAME} account.`,
+  });
+  const text = [...e.intro, `${e.link.label}: ${e.link.href}`, e.security, `- ${APP_NAME}`].join(
+    "\n\n"
   );
-
-function build(
-  heading: string,
-  intro: string[],
-  link: { href: string; label: string },
-  security: string
-) {
-  const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#222;line-height:1.5">
-<h2 style="margin:0 0 12px">${esc(heading)}</h2>
-${intro.map((p) => `<p>${esc(p)}</p>`).join("")}
-<p><a href="${esc(link.href)}" style="display:inline-block;background:#f28c28;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;font-weight:bold">${esc(link.label)}</a></p>
-<p style="font-size:12px;color:#666">If the button doesn't work, open this link: ${esc(link.href)}</p>
-<p style="font-size:12px;color:#666;background:#f5f5f5;padding:10px">${esc(security)}</p>
-<p style="font-size:12px;color:#999">${esc(APP_NAME)}</p>
-</body></html>`;
-  const text = [...intro, `${link.label}: ${link.href}`, security, `- ${APP_NAME}`].join("\n\n");
-  return { html, text };
+  return { subject: e.subject, html, text };
 }
 
 // Errors are logged, not thrown: the account change itself has already worked.
 // Returns whether the email went out
-async function send(to: string, subject: string, body: { html: string; text: string }) {
+async function send(to: string, e: AccountEmail) {
   try {
-    await mailer.send({ to, subject, ...body });
+    await mailer.send({ to, ...buildAccountEmail(e) });
     return true;
   } catch (err) {
     logger.warn({ err }, "account email failed");
@@ -38,31 +43,27 @@ async function send(to: string, subject: string, body: { html: string; text: str
   }
 }
 
-export function sendInvite(to: string, name: string, link: string) {
-  return send(
-    to,
-    `You're invited to ${APP_NAME}`,
-    build(
-      "You're invited",
-      [
-        `Hello ${name}, you've been given access to ${APP_NAME}, where the current revision of every drawing is kept.`,
-        "Choose your password to get started. You'll sign in with this email address.",
-      ],
-      { href: link, label: "Choose your password" },
-      "This link works once and expires in 72 hours. If you weren't expecting this invitation, you can ignore this email."
-    )
-  );
-}
+export const inviteEmail = (name: string, link: string): AccountEmail => ({
+  subject: `You're invited to the ${APP_NAME}`,
+  heading: "You're invited",
+  intro: [
+    `Hi ${name}, you've been given access to the ${APP_NAME}, where the current issued revision of every drawing is kept.`,
+    "Choose your password to get started. You'll sign in with this email address.",
+  ],
+  link: { href: link, label: "Choose your password" },
+  security:
+    "This link works once and expires in 72 hours. If you weren't expecting this invitation, you can ignore this email.",
+});
 
-export function sendPasswordReset(to: string, link: string) {
-  return send(
-    to,
-    `Reset your ${APP_NAME} password`,
-    build(
-      "Reset your password",
-      ["An administrator sent you a link to choose a new password."],
-      { href: link, label: "Choose a new password" },
-      "This link works once and expires in 30 minutes. If you didn't expect it, ignore this email: your password stays the same."
-    )
-  );
-}
+export const resetEmail = (link: string): AccountEmail => ({
+  subject: `Reset your ${APP_NAME} password`,
+  heading: "Reset your password",
+  intro: ["An administrator sent you a link to choose a new password for your account."],
+  link: { href: link, label: "Choose a new password" },
+  security:
+    "This link works once and expires in 30 minutes. If you didn't expect it, ignore this email: your password stays the same.",
+});
+
+export const sendInvite = (to: string, name: string, link: string) =>
+  send(to, inviteEmail(name, link));
+export const sendPasswordReset = (to: string, link: string) => send(to, resetEmail(link));

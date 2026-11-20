@@ -16,7 +16,8 @@
     "stamp:samples": "tsx scripts/stamp-samples.ts",
     "storage:init": "tsx scripts/storage-init.ts",
     "db:seed-demo": "tsx scripts/seed-demo.ts",
-    "sample-files": "tsx scripts/sample-files.ts"
+    "sample-files": "tsx scripts/sample-files.ts",
+    "email-previews": "tsx scripts/email-previews.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1170.0",

@@ -40,6 +40,8 @@ const itemOf = (r: PendingRow): EmailItem => {
     changeNote: r.changeNote,
     note: meta.note ?? null,
     supersededRevCode: meta.supersededRevCode ?? null,
+    uploaderName: r.uploaderName,
+    actorName: r.actorName,
   };
 };
 
@@ -54,7 +56,8 @@ export async function flush(now = new Date()) {
   }
   let sent = 0;
   for (const group of groups.values()) {
-    const { kind, email, userActive, projectCode } = group[0];
+    const { kind, email, userActive, projectId, projectCode, projectName, recipientName } =
+      group[0];
     const ids = group.map((r) => r.id);
     if (!userActive) {
       await notificationRepository.markSkipped(ids, "user deactivated");
@@ -65,7 +68,11 @@ export async function flush(now = new Date()) {
     try {
       await mailer.send({
         to: email,
-        ...buildEmail(kind as NotificationKind, projectCode, group.map(itemOf)),
+        ...buildEmail(
+          kind as NotificationKind,
+          { project: { id: projectId, code: projectCode, name: projectName }, recipientName },
+          group.map(itemOf)
+        ),
       });
       await notificationRepository.markSent(ids);
       sent += 1;
