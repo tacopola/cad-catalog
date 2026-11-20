@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test" --health-interval 5s --health-timeout 5s --health-retries 10
+      storage:
+        image: rustfs/rustfs:1.0.6
+        env:
+          RUSTFS_ACCESS_KEY: testkey
+          RUSTFS_SECRET_KEY: testsecret
+          RUSTFS_VOLUMES: /data
+        ports: ["9000:9000"]
+    env:
+      DATABASE_URL: postgres://test:test@localhost:5432/test
+      TEST_DATABASE_URL: postgres://test:test@localhost:5432/test
+      S3_TEST_ENDPOINT: http://localhost:9000
+      S3_TEST_BUCKET: test-bucket
+      S3_TEST_ACCESS_KEY_ID: testkey
+      S3_TEST_SECRET_ACCESS_KEY: testsecret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - name: Migrate, seed and prepare storage
+        env:
+          APP_URL: http://app.test
+          S3_BUCKET: test-bucket
+          S3_REGION: us-east-1
+          S3_ENDPOINT: http://localhost:9000
+          S3_ACCESS_KEY_ID: testkey
+          S3_SECRET_ACCESS_KEY: testsecret
+          MAIL_FROM: ci@test.local
+        run: |
+          npm run db:migrate
+          npm run db:seed
+          npm run storage:init
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high

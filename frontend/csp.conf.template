@@ -1,0 +1,6 @@
+# Filled in at container start from STORAGE_ORIGIN (the bucket): the page uploads to it
+# and shows PDF previews from it. No CSP on /api: a download redirect isn't a page
+map $uri $csp {
+  ~^/api/  "";
+  default  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: ${STORAGE_ORIGIN}; connect-src 'self' ${STORAGE_ORIGIN}; frame-src 'self' ${STORAGE_ORIGIN}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+}

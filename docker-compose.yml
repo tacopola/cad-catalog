@@ -1,0 +1,78 @@
+name: blueprint-catalog
+
+# Production stack: Postgres, migrations, API (with the job worker) and nginx serving the
+# frontend. Storage is a private S3 bucket and mail goes through Microsoft 365, both
+# configured in backend/.env. Local services for development: docker-compose.dev.yml
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-catalog}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-catalog}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-catalog}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Runs the migrations, then exits. The backend starts only after it succeeds
+  migrate:
+    image: ${IMAGE_PREFIX:-blueprint-catalog}-backend:${IMAGE_TAG:-latest}
+    build:
+      context: ./backend
+    restart: "no"
+    command: ["npm", "run", "db:migrate"]
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-catalog}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-catalog}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    image: ${IMAGE_PREFIX:-blueprint-catalog}-backend:${IMAGE_TAG:-latest}
+    build:
+      context: ./backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-catalog}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-catalog}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/readyz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    expose:
+      - "3000"
+
+  # nginx: serves the React app and forwards /api to the backend.
+  # HTTPS is done by the reverse proxy in front of it (Coolify's Traefik, Caddy, ...)
+  frontend:
+    image: ${IMAGE_PREFIX:-blueprint-catalog}-frontend:${IMAGE_TAG:-latest}
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    environment:
+      # The proxy's address range, so nginx trusts the visitor IP it forwards
+      REAL_IP_FROM: ${REAL_IP_FROM:-127.0.0.1}
+      # The bucket's origin: the page may upload to it and show PDFs from it
+      STORAGE_ORIGIN: ${STORAGE_ORIGIN:?set STORAGE_ORIGIN in .env, e.g. https://my-bucket.s3.ap-southeast-1.amazonaws.com}
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
