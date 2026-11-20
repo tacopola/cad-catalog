@@ -59,7 +59,7 @@ add parties (consultants), and upload.
 | `npm run db:generate` | New migration after editing `src/db/schema.ts`. Read the SQL before applying it |
 | `npm run db:migrate` | Apply migrations (and create pg-boss's schema). Run before a new version starts |
 | `npm run db:seed` | Lookups and the first admin. Safe to run again |
-| `npm run storage:init` | Local storage only: bucket, versioning, CORS |
+| `npm run storage:init` | RustFS storage: bucket, versioning, CORS (in Docker the `storage-init` service runs it) |
 | `npm run stamp:samples` | Writes stamped sample PDFs to `backend/stamp-samples/` to check by eye and scan |
 
 **frontend** (`cd frontend`): `npm run dev`, `build`, `typecheck`, `lint`, `test`.
@@ -139,33 +139,76 @@ each minute; issue emails wait `ISSUE_BATCH_MINUTES` so a batch of issues is one
 Failures are retried three times. The acting user, muted members and deactivated users get
 nothing; viewers only hear about revisions they can see.
 
-## Production
+## Production (test VPS)
 
-`docker-compose.yml` runs Postgres, a one-off `migrate` service, the API (`backend`, with the
-job worker) and `frontend` (nginx: the built app, `/api` proxied to the API, security
-headers and the Content Security Policy). HTTPS is done by the reverse proxy in front
-(Coolify's Traefik, Caddy, ...).
+Two compose files: `docker-compose.yml` is production (Postgres, RustFS storage, a one-off
+`migrate` and `storage-init`, the API with the job worker, and nginx serving the frontend),
+`docker-compose.dev.yml` is the local services for `npm run dev`. HTTPS is done by Caddy on
+the host. CI (`.github/workflows/ci.yml`) checks every pull request; after a merge to `main`
+it pushes `ghcr.io/tacopola/cad-catalog-{backend,frontend}` tagged with the commit.
 
-1. Copy `.env.example` to `.env` and `backend/.env.example` to `backend/.env`. Fill in real
-   values: `POSTGRES_PASSWORD`, `STORAGE_ORIGIN`, `APP_URL` (the public https URL), the S3
-   bucket and keys (leave `S3_ENDPOINT` blank for AWS), `MAIL_DRIVER=graph` and the
-   `GRAPH_*` values, and unset `COOKIE_SECURE`.
-2. `docker compose build`
-3. `docker compose run --rm migrate` — migrations run as their own step, never at boot.
-   `docker compose up -d` also runs it before the API starts.
-4. First install only: `docker compose run --rm backend npm run db:seed` with
-   `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` set.
-5. `docker compose up -d`. Health: `GET /healthz` (process) and `GET /readyz` (database) on
-   the API.
+### First install
 
-The API image runs as the `node` user; nginx serves static files. Only environment variables
-differ between environments.
+On the server (Caddy already owns 80/443; the dashboard uses 127.0.0.1:8081):
 
-On Coolify: create a Docker Compose resource from this repository, set the variables above
-in Coolify's environment, point the domain at the `frontend` service on port 80, and set
-`REAL_IP_FROM` to the proxy's network range (e.g. `10.0.0.0/8`).
+```sh
+git clone https://github.com/tacopola/cad-catalog.git /root/cad-catalog && cd /root/cad-catalog
+cp .env.example .env                  # POSTGRES_PASSWORD, STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY: openssl rand -hex 24
+cp backend/.env.example backend/.env  # see below
+docker login ghcr.io                  # a GitHub token with read:packages
+./scripts/deploy.sh                   # pulls the images, migrates, creates the bucket, starts
+docker compose run --rm -e SEED_ADMIN_EMAIL=you@company.com -e SEED_ADMIN_PASSWORD='a-temporary-passphrase' backend npm run db:seed
+```
 
-### S3 bucket
+`backend/.env` on the server: `NODE_ENV=production`, `APP_URL=https://cad.otcbc-test.site`,
+delete the `COOKIE_SECURE` line, `MAIL_DRIVER=resend` with `RESEND_API_KEY` and
+`MAIL_FROM` (an address on a domain verified in Resend), and the `SEED_*` lines removed after
+seeding. The `S3_*` and `DATABASE_URL` values come from `docker-compose.yml`; leave the
+ones in `backend/.env` alone.
+
+DNS: `A` records for `cad.otcbc-test.site` and `files-cad.otcbc-test.site` to the server.
+Caddy (`/etc/caddy/Caddyfile`), then `systemctl reload caddy`:
+
+```
+cad.otcbc-test.site       { reverse_proxy 127.0.0.1:8082 }
+files-cad.otcbc-test.site { reverse_proxy 127.0.0.1:9002 }
+```
+
+The storage address must be public: browsers upload and download drawings there with
+presigned links (the bucket itself is private; CORS allows only `APP_URL`). The storage
+console stays on the server: `ssh -L 9003:127.0.0.1:9003 root@<server>`, then
+http://localhost:9003 with the storage keys.
+
+### Deploys
+
+```sh
+./scripts/deploy.sh          # latest build on main
+./scripts/deploy.sh <sha>    # a specific build; an older sha rolls back
+```
+
+It refuses if files on the server were edited, pulls the images CI built for that commit
+(none if its checks failed), backs up, and restarts; migrations and the bucket setup run
+before the API starts, and it waits for the API's health check. With the repo variable
+`AUTO_DEPLOY=true` and a self-hosted runner on the server (label `cad-catalog`), CI deploys
+each merge after you approve the `production` environment.
+
+### Backups and restore
+
+`./scripts/backup.sh [label]` saves the database and the stored drawings to
+`backups/<label>/` (`manual` by default, `daily` from cron, `pre-deploy` from deploy.sh),
+keeping the newest 14 of each. Restore steps are in the script's header. Schedule it
+daily and copy `backups/` off the server:
+
+```
+30 18 * * * cd /root/cad-catalog && ./scripts/backup.sh daily >> backups/cron.log 2>&1
+```
+
+### Using AWS S3 instead
+
+To keep the drawings in AWS rather than on the server: remove the `storage` and
+`storage-init` services from `docker-compose.yml`, point the `S3_*` values at the bucket (no
+`S3_ENDPOINT`), and set the bucket up like this.
+
 
 Create a private bucket in the company's region with **Block all public access** on and
 **versioning enabled** (earlier stamped copies are kept as versions).
@@ -229,22 +272,6 @@ database never points at a noncurrent version.
 Check once against the real bucket before go-live (the local storage is not S3): upload a
 drawing, confirm the browser's PUT succeeds with the `x-amz-checksum-sha256` header, and that
 a PUT of different bytes to a fresh upload URL is refused by S3.
-
-### Backups and restore
-
-Back up the database daily, e.g. `docker compose exec -T postgres pg_dump -U catalog -Fc catalog > catalog-$(date +%F).dump`,
-and keep copies off the server. Files are in S3 with versioning; enable S3's own backup or
-replication if needed.
-
-Restore:
-
-```bash
-docker compose stop backend frontend
-docker compose exec -T postgres dropdb -U catalog catalog
-docker compose exec -T postgres createdb -U catalog catalog
-docker compose exec -T postgres pg_restore -U catalog -d catalog < catalog-YYYY-MM-DD.dump
-docker compose up -d
-```
 
 ## Differences from the specification
 

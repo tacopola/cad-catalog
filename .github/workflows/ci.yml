@@ -1,8 +1,12 @@
-name: CI
+name: CI / CD
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   backend:
@@ -35,8 +39,8 @@ jobs:
       S3_TEST_ACCESS_KEY_ID: testkey
       S3_TEST_SECRET_ACCESS_KEY: testsecret
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -66,8 +70,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -78,3 +82,56 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
+
+  images:
+    name: Build & push ${{ matrix.part }} image
+    # After a merge to main that passed the checks: build the images and push them to
+    # GHCR, tagged with the commit. scripts/deploy.sh on the server pulls them
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        part: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.part }}
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}-${{ matrix.part }}:${{ github.sha }}
+            ghcr.io/${{ github.repository }}-${{ matrix.part }}:latest
+          cache-from: type=gha,scope=${{ matrix.part }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.part }}
+
+  deploy:
+    name: Deploy to the test VPS
+    needs: [images]
+    # Only when the repo variable AUTO_DEPLOY=true. Otherwise deploy by hand:
+    # ./scripts/deploy.sh <sha> on the server
+    if: vars.AUTO_DEPLOY == 'true'
+    # Self-hosted runner on the server (label "cad-catalog")
+    runs-on: [self-hosted, cad-catalog]
+    # Add yourself as a required reviewer in Settings > Environments
+    environment: production
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - name: Deploy this commit (pull images → back up → restart)
+        env:
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/root/cad-catalog' }}
+          BACKUP_DIR: ${{ vars.BACKUP_DIR }}
+        run: |
+          [ -n "$BACKUP_DIR" ] || unset BACKUP_DIR
+          "$DEPLOY_DIR/scripts/deploy.sh" "${{ github.sha }}"

@@ -1,5 +1,6 @@
-// Local development and tests only: creates the bucket with versioning and a CORS rule
-// for browser uploads. Production buckets are configured as described in the README
+// Self-hosted storage (RustFS: development, tests, and the storage-init service in
+// docker-compose.yml): creates the bucket with versioning and a CORS rule for browser
+// uploads from APP_URL. An AWS bucket is configured as described in the README
 import "dotenv/config";
 import {
   CreateBucketCommand,
